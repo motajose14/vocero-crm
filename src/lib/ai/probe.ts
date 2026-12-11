@@ -74,7 +74,7 @@ export async function probeProvider(input: {
       body: JSON.stringify({
         model: input.model,
         messages: [{ role: "user", content: "Responde solo: ok" }],
-        max_tokens: 5,
+        //max_tokens: 5,
       }),
       signal: controller.signal,
     });
