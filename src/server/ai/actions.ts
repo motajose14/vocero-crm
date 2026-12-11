@@ -23,6 +23,11 @@ const baseActions = [
     reason: z.string().optional(),
     farewell: z.string().optional(),
   }),
+  z.object({
+    action: z.literal("fetch_url"),
+    url: z.string().url().min(1).max(2048),
+    question: z.string().min(1).max(2000),
+  }),
 ] as const;
 
 /**
@@ -86,5 +91,8 @@ export function degradeAction(action: AgentActionType): AgentActionType {
       ? { action: "reply", text: action.reply }
       : { action: "none" };
   }
+  // fetch_url no lleva un texto propio: si no se pudo consultar, el turno no
+  // contesta con datos de una fuente que no llegó a leer.
+  if (action.action === "fetch_url") return { action: "none" };
   return action;
 }

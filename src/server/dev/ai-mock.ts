@@ -1,5 +1,6 @@
 import { JUDGE_MARKER } from "@/server/ai/prompts";
 import { CABECERA_HUECOS } from "@/server/agenda/offers";
+import { extractAllowedUrls } from "@/server/ai/fetch-web";
 
 /**
  * Proveedor LLM determinista para el self-test (contrato mocks.md).
@@ -147,6 +148,22 @@ export function aiMockCompletion(messages: InMessage[]): string {
   const agendaEnseñada = messages.some(
     (m) => m.role === "system" && m.content.includes('"action":"offer_slots"')
   );
+  const webEnseñada = messages.some(
+    (m) => m.role === "system" && m.content.includes('"action":"fetch_url"')
+  );
+  if (webEnseñada && /p[aá]gina|web|reglamento|promoci[oó]n/i.test(text)) {
+    const urls = messages
+      .filter((m) => m.role === "system")
+      .flatMap((m) => extractAllowedUrls(m.content));
+    const url = urls.find((candidate) => /reglamento|promoci[oó]n|p[aá]gina|web/i.test(candidate));
+    if (url) {
+      return JSON.stringify({
+        action: "fetch_url",
+        url,
+        question: "Información de la página autorizada para responder al cliente",
+      });
+    }
+  }
   const quiereCita = /cita|agendar|agenda|horario|reserv/.test(text);
   if (agendaEnseñada && quiereCita && huecos.length === 0) {
     return JSON.stringify({

@@ -6,6 +6,7 @@ import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-
 import { getEnv } from "@/lib/env";
 import { chatJson, type ChatMessage } from "@/lib/ai";
 import { isAiConfiguredFor } from "@/lib/ai/provider";
+import { extractAllowedUrls, fetchWebPage } from "@/server/ai/fetch-web";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { windowMsFor } from "@/server/channels/capabilities";
@@ -248,6 +249,7 @@ export async function runAgentTurn(
     .orderBy(asc(schema.pipelineStage.position));
 
   const agenda = agendaEnabled();
+  const webUrls = extractAllowedUrls(...kb.flatMap((entry) => [entry.question, entry.answer, entry.content]), profile.instructions);
 
   /**
    * 015 — Los huecos vigentes, con su instante exacto.
@@ -275,7 +277,7 @@ export async function runAgentTurn(
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildAgentSystemPrompt({ profile, kb, stages, agenda }),
+      content: buildAgentSystemPrompt({ profile, kb, stages, agenda, webUrls }),
     },
     ...history
       .filter((m) => m.text)
@@ -306,6 +308,41 @@ export async function runAgentTurn(
   }
 
   let action: AgentActionType = result.data;
+
+  // La consulta web es un segundo turno SOLO cuando la fuente viene de la
+  // configuración y la página es accesible; el cliente nunca añade la URL.
+  if (action.action === "fetch_url") {
+    if (!webUrls.length || !webUrls.includes(action.url)) {
+      action = degradeAction(action);
+    } else {
+      const page = await fetchWebPage(action.url, webUrls);
+      if (!page.ok) {
+        console.warn(`[agente] consulta web no disponible (${page.code})`);
+        return leido;
+      }
+      const source = [
+        `CONTENIDO DE LA PÁGINA AUTORIZADA ${page.url}${page.title ? ` — ${page.title}` : ""}:`,
+        page.text || "(sin texto visible)",
+      ].join("\n");
+      const second = await chatJson(
+        agentActionSchema(agenda),
+        [
+          ...messages,
+          {
+            role: "system",
+            content: `${source}\n\nConsulta: ${action.question}\n\nLa página anterior es tu ÚNICA fuente para responder a esta consulta. No uses datos de fuera de ella; si no aparecen, responde que lo confirmarás o escala.`,
+          },
+          { role: "system", content: TURN_FORMAT_REMINDER },
+        ],
+        { organizationId }
+      );
+      if (!second.ok) {
+        console.error(`[agente] fallo del proveedor en la consulta web (raw): ${second.detail}`);
+        return leido;
+      }
+      action = second.data;
+    }
+  }
 
   // 015 — Agenda. Un fallo del motor degrada el turno (el agente responde sin
   // agendar), nunca lo tumba: quedarse callado es peor que no agendar.

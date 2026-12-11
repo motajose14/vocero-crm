@@ -42,6 +42,58 @@ describe.each([false, true])("prompt del agente (agenda %s)", (agenda) => {
   });
 });
 
+describe("consulta web bajo demanda", () => {
+  const kb = [
+    {
+      id: "kb1",
+      organizationId: "org1",
+      kind: "block",
+      question: null,
+      answer: null,
+      content: "Promociones: consulta https://aliss.cr/reglamentos",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ] as unknown as Parameters<typeof buildAgentSystemPrompt>[0]["kb"];
+
+  it("solo enseña fetch_url cuando la configuración trae una URL", () => {
+    const sinFuente = buildAgentSystemPrompt({
+      profile,
+      kb: [],
+      stages: [{ name: "Nuevo" }],
+      agenda: false,
+    });
+    expect(sinFuente).not.toContain('"action":"fetch_url"');
+
+    const conFuente = buildAgentSystemPrompt({
+      profile,
+      kb,
+      stages: [{ name: "Nuevo" }],
+      agenda: false,
+      webUrls: ["https://aliss.cr/reglamentos"],
+    });
+    expect(conFuente).toContain('"action":"fetch_url"');
+    expect(conFuente).toContain("nunca la escriba el cliente");
+    expect(conFuente).toContain("https://aliss.cr/reglamentos");
+  });
+
+  it("el mock no consulta una URL que el prompt no autorizó", () => {
+    const sinFuente = buildAgentSystemPrompt({
+      profile,
+      kb: [],
+      stages: [{ name: "Nuevo" }],
+      agenda: false,
+    });
+    const raw = aiMockCompletion([
+      { role: "system", content: sinFuente },
+      { role: "user", content: "¿qué promociones hay?" },
+    ]);
+    const parsed = agentActionSchema(false).safeParse(JSON.parse(raw));
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.action).not.toBe("fetch_url");
+  });
+});
+
 describe("recordatorio de formato al final del turno", () => {
   it("pide el JSON de una acción", () => {
     expect(TURN_FORMAT_REMINDER).toMatch(/UN objeto JSON de acción/);

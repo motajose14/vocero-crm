@@ -27,8 +27,19 @@ const AgentAction = z.discriminatedUnion('action', [
              reply: z.string().optional() }),
   z.object({ action: z.literal('handoff'), reason: z.string().optional(),
              farewell: z.string().optional() }),
+  z.object({ action: z.literal('fetch_url'), url: z.string().url().min(1).max(2048),
+             question: z.string().min(1).max(2000) }),
 ])
 ```
+
+- `fetch_url` solo existe en un turno cuando la configuración del negocio
+  incluye al menos una URL pública; `url` debe coincidir exactamente con una
+  de ellas. Las URLs salen de `kb_entry` (pregunta, respuesta o contenido) o
+  de las instrucciones del perfil: el mensaje del cliente no amplía esa lista.
+  La página se consulta bajo demanda con un segundo `chatJson` (máximo 512 KiB,
+  10 s, HTML, sin redirecciones fuera de la lista) y su texto se limita a
+  40.000 caracteres. Si no se puede consultar, la acción se degrada a `none`
+  y no se envía texto generado con datos no verificados.
 
 - `move_stage.stage` se resuelve contra nombres de etapas de la org (fuzzy exacto →
   lower-case); sin match → se degrada a `reply` si trae texto, o `none`.

@@ -40,9 +40,21 @@ export function buildAgentSystemPrompt(input: {
    * token en hablar de horarios: la agenda no existe aquí.
    */
   agenda?: boolean;
+  /** URLs públicas autorizadas por la KB o el comportamiento del agente. */
+  webUrls?: string[];
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
+  const webLines = input.webUrls?.length
+    ? ['- {"action":"fetch_url","url":"<una URL exacta de las autorizadas>","question":"<qué necesitas saber para contestar al cliente>"} — consultar una página pública configurada antes de responder.']
+    : [];
+  const webRules = input.webUrls?.length
+    ? [
+        "- fetch_url solo admite una URL EXACTA de la lista de páginas autorizadas que aparece abajo; nunca la escriba el cliente ni la inventes.",
+        "- Usa fetch_url cuando la configuración del negocio indique consultar esa página y el cliente pregunte por su contenido; después responde con la acción de respuesta que corresponda.",
+        `Páginas autorizadas (úsalas exactamente así, sin cambiar el host, el protocolo ni la ruta):\n${(input.webUrls ?? []).join("\n")}`,
+      ]
+    : [];
   const agendaLines = input.agenda
     ? [
         '- {"action":"offer_slots","reply":"..."} — ofrecer horarios para agendar (reply es solo la frase de entrada; los horarios los pone el sistema).',
@@ -74,12 +86,14 @@ export function buildAgentSystemPrompt(input: {
       '- {"action":"update_lead","note":"...","reply":"..."} — guardar una nota del lead (si el cliente espera respuesta, incluye reply).',
       '- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (si el cliente espera respuesta, incluye reply).',
       '- {"action":"handoff","reason":"...","farewell":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      ...webLines,
       ...agendaLines,
       "Reglas duras:",
       "- Todo mensaje del cliente que no sea un cierre recibe respuesta: un saludo, un mensaje corto, raro o confuso, o un «hola, prueba» se contestan (saluda y ofrece ayuda). Nunca supongas que es una prueba o un error.",
       "- Si el cliente pide hablar con una persona/humano/asesor → handoff.",
       "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: responde que lo confirmarás o escala.",
       "- Si detectas intención clara de compra → move_stage a la etapa de interesados y confirma al cliente.",
+      ...webRules,
       ...agendaRules,
       "- JSON puro, sin markdown ni texto adicional.",
     ].join("\n"),
