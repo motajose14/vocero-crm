@@ -6,7 +6,8 @@ import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-
 import { getEnv } from "@/lib/env";
 import { chatJson, type ChatMessage } from "@/lib/ai";
 import { isAiConfiguredFor } from "@/lib/ai/provider";
-import { extractAllowedUrls, fetchWebPage } from "@/server/ai/fetch-web";
+import { extractAllowedUrls, fetchWebPage, FALLO_MOTIVO } from "@/server/ai/fetch-web";
+import { AVISO_CONSULTA_FALLIDA, avisarConsultaFallida } from "@/server/ai/aviso-consulta";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { windowMsFor } from "@/server/channels/capabilities";
@@ -310,47 +311,61 @@ export async function runAgentTurn(
   let action: AgentActionType = result.data;
 
   // La consulta web es un segundo turno SOLO cuando la fuente viene de la
-  // configuración y la página es accesible; el cliente nunca añade la URL.
+  // configuración; el cliente nunca añade la URL.
+  // S7 revisado: si la página no llega a leerse, el modelo avisa al cliente.
+  // Quedarse callado (lo que hacía) deja al cliente sin respuesta.
   if (action.action === "fetch_url") {
     console.log(
       `[agente] fetch_url pedido: ${action.url} · allowlist: ${webUrls.length ? webUrls.join(" ") : "(vacía)"}`
     );
     if (!webUrls.length || !webUrls.includes(action.url)) {
-      console.warn(`[agente] fetch_url fuera de la configuración, se degrada: ${action.url}`);
-      action = degradeAction(action);
+      console.warn(`[agente] fetch_url fuera de la configuración: ${action.url}`);
+      action = await avisarConsultaFallida(FALLO_MOTIVO.not_allowed, messages, {
+        organizationId,
+        agenda,
+      });
     } else {
       const page = await fetchWebPage(action.url, webUrls);
       if (!page.ok) {
         console.warn(
           `[agente] consulta web no disponible (${page.code}${page.detail ? `: ${page.detail}` : ""}) — ${action.url}`
         );
-        return leido;
+        action = await avisarConsultaFallida(FALLO_MOTIVO[page.code], messages, {
+          organizationId,
+          agenda,
+        });
+      } else {
+        console.log(
+          `[agente] página leída: ${page.text.length} caracteres de ${page.url}; segundo turno con el modelo`
+        );
+        const source = [
+          `CONTENIDO DE LA PÁGINA AUTORIZADA ${page.url}${page.title ? ` — ${page.title}` : ""}:`,
+          page.text || "(sin texto visible)",
+        ].join("\n");
+        const second = await chatJson(
+          agentActionSchema(agenda),
+          [
+            ...messages,
+            {
+              role: "system",
+              content: `${source}\n\nConsulta: ${action.question}\n\nLa página anterior es tu ÚNICA fuente para responder a esta consulta. No uses datos de fuera de ella; si no aparecen, responde que lo confirmarás o escala.`,
+            },
+            { role: "system", content: TURN_FORMAT_REMINDER },
+          ],
+          { organizationId }
+        );
+        if (!second.ok) {
+          console.error(`[agente] fallo del proveedor en la consulta web (raw): ${second.detail}`);
+          action = await avisarConsultaFallida(
+            "el modelo no pudo responder con el contenido de la página",
+            messages,
+            { organizationId, agenda }
+          );
+        } else {
+          console.log(`[agente] segundo turno: ${second.data.action}`);
+          action = second.data;
+        }
       }
-      console.log(
-        `[agente] página leída: ${page.text.length} caracteres de ${page.url}; segundo turno con el modelo`
-      );
-      const source = [
-        `CONTENIDO DE LA PÁGINA AUTORIZADA ${page.url}${page.title ? ` — ${page.title}` : ""}:`,
-        page.text || "(sin texto visible)",
-      ].join("\n");
-      const second = await chatJson(
-        agentActionSchema(agenda),
-        [
-          ...messages,
-          {
-            role: "system",
-            content: `${source}\n\nConsulta: ${action.question}\n\nLa página anterior es tu ÚNICA fuente para responder a esta consulta. No uses datos de fuera de ella; si no aparecen, responde que lo confirmarás o escala.`,
-          },
-          { role: "system", content: TURN_FORMAT_REMINDER },
-        ],
-        { organizationId }
-      );
-      if (!second.ok) {
-        console.error(`[agente] fallo del proveedor en la consulta web (raw): ${second.detail}`);
-        return leido;
-      }
-      console.log(`[agente] segundo turno: ${second.data.action}`);
-      action = second.data;
     }
   }
 
@@ -424,11 +439,18 @@ export async function runAgentTurn(
       await applyHandoff(conversationId, organizationId, "modelo");
       return leido;
     }
+    case "fetch_url":
+      // S7 revisado: el modelo repitió la consulta en el segundo turno y no hay
+      // nada que leer. El cliente no se queda sin respuesta.
+      console.warn(`[agente] el modelo repitió fetch_url; se avisa con texto del sistema: ${action.url}`);
+      await deliverReply(conversation, AVISO_CONSULTA_FALLIDA);
+      return leido;
+    default:
+      // Inalcanzable hoy: el switch cubre la unión entera. Red de seguridad
+      // para que una acción futura sin manejar no pierda el turno en silencio.
+      console.warn(`[agente] acción sin ejecutar: ${JSON.stringify(action)} — turno sin respuesta`);
+      return leido;
   }
-  // Solo `fetch_url` llega hasta aquí: el modelo repitió la consulta y no hay
-  // respuesta que enviar. Se deja constancia en vez de perder el turno en silencio.
-  console.warn(`[agente] acción sin ejecutar: ${action.action} — turno sin respuesta`);
-  return leido;
 }
 
 type Conversation = typeof schema.conversation.$inferSelect;

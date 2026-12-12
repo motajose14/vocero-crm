@@ -38,8 +38,12 @@ const AgentAction = z.discriminatedUnion('action', [
   de las instrucciones del perfil: el mensaje del cliente no amplía esa lista.
   La página se consulta bajo demanda con un segundo `chatJson` (máximo 512 KiB,
   10 s, HTML, sin redirecciones fuera de la lista) y su texto se limita a
-  40.000 caracteres. Si no se puede consultar, la acción se degrada a `none`
-  y no se envía texto generado con datos no verificados.
+  40.000 caracteres. Si no se puede consultar —red caída, `403`, página caída o
+  URL fuera de la lista—, el modelo avisa al cliente con ese motivo, sin inventar
+  datos ni prometer reintentos: **el turno nunca queda sin respuesta**. Si el
+  proveedor no llega a redactar el aviso, se envía un texto fijo del sistema
+  (`AVISO_CONSULTA_FALLIDA`). En ningún caso se envía texto generado con datos
+  no verificados.
 
 - `move_stage.stage` se resuelve contra nombres de etapas de la org (fuzzy exacto →
   lower-case); sin match → se degrada a `reply` si trae texto, o `none`.

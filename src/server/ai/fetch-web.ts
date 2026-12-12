@@ -209,6 +209,22 @@ function describeError(error: unknown): string {
   return `${error.name}: ${error.message}${code}`.slice(0, 200);
 }
 
+/**
+ * Traduce el código de fallo a una frase que el modelo pueda explicarle al
+ * cliente. El detalle técnico (`HTTP 403 — Access restricted…`, `ENOTFOUND`)
+ * se queda en el log y no llega ni al modelo ni al cliente.
+ */
+export const FALLO_MOTIVO: Record<WebPageError, string> = {
+  unreachable: "el sitio denegó el acceso o no respondió",
+  timeout: "la página tardó demasiado en responder",
+  not_found: "la página ya no existe",
+  not_allowed: "la fuente no está autorizada",
+  blocked_address: "la dirección no es segura para consultar",
+  too_large: "la página es demasiado grande para leerla",
+  not_html: "la dirección no es una página web",
+  bad_url: "la dirección no es válida",
+};
+
 function safeUrl(value: string): URL | null {
   try {
     const url = new URL(value.trim().replace(/[),.;]+$/, ""));

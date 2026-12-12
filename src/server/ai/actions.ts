@@ -91,8 +91,8 @@ export function degradeAction(action: AgentActionType): AgentActionType {
       ? { action: "reply", text: action.reply }
       : { action: "none" };
   }
-  // fetch_url no lleva un texto propio: si no se pudo consultar, el turno no
-  // contesta con datos de una fuente que no llegó a leer.
-  if (action.action === "fetch_url") return { action: "none" };
+  // fetch_url no se degrada: el cliente nunca se queda sin respuesta. Si la
+  // página no se pudo leer, `avisarConsultaFallida` (pipeline) redacta el aviso
+  // y, si eso también falla, el turno final responde con AVISO_CONSULTA_FALLIDA.
   return action;
 }
