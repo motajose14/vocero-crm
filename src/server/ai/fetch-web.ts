@@ -15,6 +15,11 @@ export const WEB_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 3;
 const URL_PATTERN = /https?:\/\/[^\s<>"'`)\]}]+/gi;
 
+/** Cada paso de la consulta queda en el log del servidor para poder diagnosticarla. */
+function trace(message: string): void {
+  console.log(`[agente-web] ${message}`);
+}
+
 export type WebPageError =
   | "not_allowed"
   | "bad_url"
@@ -34,7 +39,7 @@ type AllowedUrl = {
 
 type PageResult =
   | { ok: true; url: string; title: string | null; text: string }
-  | { ok: false; code: WebPageError };
+  | { ok: false; code: WebPageError; detail?: string };
 
 /** Extrae URLs http(s) de un texto configurado, normalizadas y sin duplicados. */
 export function extractAllowedUrls(...sources: (string | null | undefined)[]): string[] {
@@ -74,13 +79,30 @@ export async function checkUrlSafety(
   if (parsed.username || parsed.password || parsed.hostname.includes(":")) return "bad_url";
   const hostname = parsed.hostname.toLowerCase();
   const literal = net.isIP(hostname);
-  if (literal) return isPrivateAddress(hostname) ? "blocked_address" : null;
-  if (hostname === "localhost" || hostname.endsWith(".localhost")) return "blocked_address";
+  if (literal) {
+    const privateLiteral = isPrivateAddress(hostname);
+    if (privateLiteral) trace(`DNS ${hostname} → dirección privada, bloqueada`);
+    return privateLiteral ? "blocked_address" : null;
+  }
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+    trace(`DNS ${hostname} → localhost, bloqueada`);
+    return "blocked_address";
+  }
   try {
     const addresses = await (test?.resolve ?? ((host: string) => dns.resolve4(host).catch(() => []) as Promise<string[]>))(hostname);
-    if (!addresses.length) return "blocked_address";
-    return addresses.some((address) => isPrivateAddress(address)) ? "blocked_address" : null;
-  } catch {
+    if (!addresses.length) {
+      trace(`DNS ${hostname} → sin registros A, bloqueada`);
+      return "blocked_address";
+    }
+    const privateAddress = addresses.find((address) => isPrivateAddress(address));
+    if (privateAddress) {
+      trace(`DNS ${hostname} → ${privateAddress} (privada), bloqueada`);
+      return "blocked_address";
+    }
+    trace(`DNS ${hostname} → ${addresses.join(", ")}`);
+    return null;
+  } catch (error) {
+    trace(`DNS ${hostname} → ${describeError(error)}`);
     return "blocked_address";
   }
 }
@@ -102,11 +124,14 @@ export async function fetchWebPage(
     return { ok: false, code: "not_allowed" };
   }
   const doFetch = options.fetchImpl ?? fetch;
+  const startedAt = Date.now();
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
     const safety = await checkUrlSafety(current.toString(), options.test);
     if (safety) return { ok: false, code: safety };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), WEB_TIMEOUT_MS);
+    const attemptAt = Date.now();
+    trace(`GET ${current}`);
     try {
       const response = await doFetch(current, {
         method: "GET",
@@ -114,8 +139,10 @@ export async function fetchWebPage(
         signal: controller.signal,
         headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "VoceroCRM/1.6.0" },
       });
+      const elapsed = `${Date.now() - attemptAt} ms`;
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get("location");
+        trace(`→ ${response.status} → ${location ?? "(sin location)"} · ${elapsed}`);
         if (!location) return { ok: false, code: "bad_url" };
         const next = safeUrl(new URL(location, current).toString());
         if (!next || !isAllowedUrl(next.toString(), allowedUrls)) {
@@ -124,25 +151,57 @@ export async function fetchWebPage(
         current = next;
         continue;
       }
-      if (response.status === 404) return { ok: false, code: "not_found" };
-      if (!response.ok) return { ok: false, code: "unreachable" };
+      if (response.status === 404) {
+        trace(`→ 404 · ${elapsed}`);
+        return { ok: false, code: "not_found" };
+      }
+      if (!response.ok) {
+        trace(`→ ${response.status} · ${elapsed}`);
+        return { ok: false, code: "unreachable", detail: `HTTP ${response.status}` };
+      }
       const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (!contentType.startsWith("text/html") && !contentType.startsWith("application/xhtml+xml")) {
+        trace(`→ ${response.status} ${contentType || "(sin content-type)"} · ${elapsed}`);
         return { ok: false, code: "not_html" };
       }
       const declared = Number(response.headers.get("content-length") || 0);
-      if (Number.isFinite(declared) && declared > MAX_WEB_BYTES) return { ok: false, code: "too_large" };
+      if (Number.isFinite(declared) && declared > MAX_WEB_BYTES) {
+        trace(`→ ${response.status} · content-length ${declared} B > ${MAX_WEB_BYTES} B`);
+        return { ok: false, code: "too_large" };
+      }
       const bytes = await readBoundedBody(response, MAX_WEB_BYTES);
-      if (bytes === null) return { ok: false, code: "too_large" };
+      const bodyElapsed = `${Date.now() - attemptAt} ms`;
+      if (bytes === null) {
+        trace(`→ ${response.status} · cuerpo mayor que ${MAX_WEB_BYTES} B · ${bodyElapsed}`);
+        return { ok: false, code: "too_large" };
+      }
+      trace(`→ ${response.status} ${contentType} · ${bytes.byteLength} B · ${bodyElapsed}`);
       const decoded = decodeHtml(bytes, response.headers.get("content-type"));
-      return { ok: true, url: current.toString(), ...htmlToText(decoded) };
-    } catch {
-      return { ok: false, code: controller.signal.aborted ? "timeout" : "unreachable" };
+      const page = htmlToText(decoded);
+      trace(
+        `ok · ${page.title ? `"${page.title}" · ` : ""}${page.text.length} caracteres · ${Date.now() - startedAt} ms`
+      );
+      return { ok: true, url: current.toString(), ...page };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        trace(`→ sin respuesta en ${WEB_TIMEOUT_MS} ms (timeout)`);
+        return { ok: false, code: "timeout" };
+      }
+      trace(`→ ${describeError(error)} · ${Date.now() - attemptAt} ms`);
+      return { ok: false, code: "unreachable", detail: describeError(error) };
     } finally {
       clearTimeout(timer);
     }
   }
   return { ok: false, code: "bad_url" };
+}
+
+/** Causa real de un fallo de red, para que el log no diga solo `unreachable`. */
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error).slice(0, 200);
+  const cause = error.cause as { code?: unknown } | undefined;
+  const code = typeof cause?.code === "string" ? ` (${cause.code})` : "";
+  return `${error.name}: ${error.message}${code}`.slice(0, 200);
 }
 
 function safeUrl(value: string): URL | null {
@@ -180,20 +239,18 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<Bu
   if (!reader) return null;
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
+  // Un corte de red al leer se propaga al llamador: se reporta como red
+  // (con su causa), no como «cuerpo demasiado grande».
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
     }
-  } catch {
-    return null;
+    chunks.push(value);
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total);
 }

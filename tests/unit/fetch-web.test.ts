@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkUrlSafety,
   extractAllowedUrls,
@@ -9,6 +9,19 @@ import {
   MAX_WEB_BYTES,
 } from "@/server/ai/fetch-web";
 import { agentActionSchema } from "@/server/ai/actions";
+
+// El módulo traza cada paso al log del servidor; aquí lo capturamos para que
+// la suite no se llene de ruido y para poder assertear la traza.
+let trazas: string[] = [];
+beforeEach(() => {
+  trazas = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    trazas.push(args.join(" "));
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** El módulo de consulta web no puede abrir una dirección que no estaba configurada. */
 describe("allowlist de páginas", () => {
@@ -105,6 +118,71 @@ describe("descarga acotada", () => {
       }
     );
     expect(redirect).toEqual({ ok: false, code: "not_allowed" });
+  });
+
+  it("reporta el estado HTTP real cuando el sitio responde con error", async () => {
+    const forbidden = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      { fetchImpl: fetchImpl(new Response("denegado", { status: 403, headers: { "content-type": "text/html" } })) }
+    );
+    expect(forbidden).toEqual({ ok: false, code: "unreachable", detail: "HTTP 403" });
+
+    const serverError = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      { fetchImpl: fetchImpl(new Response("caído", { status: 503, headers: { "content-type": "text/html" } })) }
+    );
+    expect(serverError).toEqual({ ok: false, code: "unreachable", detail: "HTTP 503" });
+  });
+
+  it("reporta la causa del fallo de red en vez de un unreachable mudo", async () => {
+    const failure = new TypeError("fetch failed");
+    failure.cause = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const netError = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      { fetchImpl: (async () => { throw failure; }) as unknown as typeof fetch }
+    );
+    expect(netError.ok).toBe(false);
+    if (!netError.ok) {
+      expect(netError.code).toBe("unreachable");
+      expect(netError.detail).toContain("ECONNREFUSED");
+    }
+  });
+
+  it("distingue un corte al leer el cuerpo de un cuerpo demasiado grande", async () => {
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("connection reset"));
+      },
+    });
+    const cut = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      { fetchImpl: fetchImpl(new Response(broken, { headers: { "content-type": "text/html" } })) }
+    );
+    expect(cut.ok).toBe(false);
+    if (!cut.ok) {
+      expect(cut.code).toBe("unreachable");
+      expect(cut.detail).toContain("connection reset");
+    }
+  });
+
+  it("traza cada paso de la descarga para poder diagnosticarla en el servidor", async () => {
+    await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      {
+        fetchImpl: fetchImpl(new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } })),
+        test: { resolve: async () => ["93.184.216.34"] },
+      }
+    );
+    const bitacora = trazas.join("\n");
+    expect(bitacora).toContain("DNS aliss.cr → 93.184.216.34");
+    expect(bitacora).toContain("GET https://aliss.cr/reglamentos");
+    expect(bitacora).toContain("→ 200 text/html");
+    expect(bitacora).toContain("caracteres");
   });
 });
 

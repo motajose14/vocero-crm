@@ -312,14 +312,23 @@ export async function runAgentTurn(
   // La consulta web es un segundo turno SOLO cuando la fuente viene de la
   // configuración y la página es accesible; el cliente nunca añade la URL.
   if (action.action === "fetch_url") {
+    console.log(
+      `[agente] fetch_url pedido: ${action.url} · allowlist: ${webUrls.length ? webUrls.join(" ") : "(vacía)"}`
+    );
     if (!webUrls.length || !webUrls.includes(action.url)) {
+      console.warn(`[agente] fetch_url fuera de la configuración, se degrada: ${action.url}`);
       action = degradeAction(action);
     } else {
       const page = await fetchWebPage(action.url, webUrls);
       if (!page.ok) {
-        console.warn(`[agente] consulta web no disponible (${page.code})`);
+        console.warn(
+          `[agente] consulta web no disponible (${page.code}${page.detail ? `: ${page.detail}` : ""}) — ${action.url}`
+        );
         return leido;
       }
+      console.log(
+        `[agente] página leída: ${page.text.length} caracteres de ${page.url}; segundo turno con el modelo`
+      );
       const source = [
         `CONTENIDO DE LA PÁGINA AUTORIZADA ${page.url}${page.title ? ` — ${page.title}` : ""}:`,
         page.text || "(sin texto visible)",
@@ -340,6 +349,7 @@ export async function runAgentTurn(
         console.error(`[agente] fallo del proveedor en la consulta web (raw): ${second.detail}`);
         return leido;
       }
+      console.log(`[agente] segundo turno: ${second.data.action}`);
       action = second.data;
     }
   }
@@ -415,6 +425,9 @@ export async function runAgentTurn(
       return leido;
     }
   }
+  // Solo `fetch_url` llega hasta aquí: el modelo repitió la consulta y no hay
+  // respuesta que enviar. Se deja constancia en vez de perder el turno en silencio.
+  console.warn(`[agente] acción sin ejecutar: ${action.action} — turno sin respuesta`);
   return leido;
 }
 
