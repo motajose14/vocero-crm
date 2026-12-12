@@ -7,6 +7,8 @@ import {
   isAllowedUrl,
   isPrivateAddress,
   MAX_WEB_BYTES,
+  MAX_WEB_TEXT_CHARS,
+  WEB_TIMEOUT_MS,
 } from "@/server/ai/fetch-web";
 import { agentActionSchema } from "@/server/ai/actions";
 
@@ -220,5 +222,36 @@ describe("acción de consulta", () => {
     expect(text).toContain("Ofertas");
     expect(text).toContain("- Primera");
     expect(text).not.toMatch(/Ir arriba|<script|style/);
+  });
+});
+
+describe("límites de descarga (S4, S6)", () => {
+  it("limita el texto extraído a 40.000 caracteres", () => {
+    const grande = `<html><body><p>${"palabra ".repeat(10_000)}</p></body></html>`;
+    const { text } = htmlToText(grande);
+    expect(MAX_WEB_TEXT_CHARS).toBe(40_000);
+    expect(text.length).toBeLessThanOrEqual(MAX_WEB_TEXT_CHARS);
+  });
+
+  it("espera 10 s y corta la descarga con timeout", { timeout: 30_000 }, async () => {
+    expect(WEB_TIMEOUT_MS).toBe(10_000);
+    const lenta = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_res, rechazar) => {
+        const reloj = setTimeout(() => rechazar(new Error("nunca")), 60_000);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(reloj);
+          rechazar(Object.assign(new Error("abortado"), { name: "AbortError" }));
+        });
+      })) as unknown as typeof fetch;
+
+    const inicio = Date.now();
+    const resultado = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      { fetchImpl: lenta }
+    );
+
+    expect(resultado).toEqual({ ok: false, code: "timeout" });
+    expect(Date.now() - inicio).toBeGreaterThanOrEqual(WEB_TIMEOUT_MS - 500);
   });
 });
