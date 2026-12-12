@@ -126,14 +126,35 @@ describe("descarga acotada", () => {
       ["https://aliss.cr/reglamentos"],
       { fetchImpl: fetchImpl(new Response("denegado", { status: 403, headers: { "content-type": "text/html" } })) }
     );
-    expect(forbidden).toEqual({ ok: false, code: "unreachable", detail: "HTTP 403" });
+    expect(forbidden).toEqual({ ok: false, code: "unreachable", detail: "HTTP 403 — denegado" });
 
     const serverError = await fetchWebPage(
       "https://aliss.cr/reglamentos",
       ["https://aliss.cr/reglamentos"],
       { fetchImpl: fetchImpl(new Response("caído", { status: 503, headers: { "content-type": "text/html" } })) }
     );
-    expect(serverError).toEqual({ ok: false, code: "unreachable", detail: "HTTP 503" });
+    expect(serverError).toEqual({ ok: false, code: "unreachable", detail: "HTTP 503 — caído" });
+  });
+
+  it("lee el motivo del error HTTP para que el log no diga solo 403", async () => {
+    const result = await fetchWebPage(
+      "https://aliss.cr/reglamentos",
+      ["https://aliss.cr/reglamentos"],
+      {
+        fetchImpl: fetchImpl(
+          new Response("<html><body><h1>Forbidden</h1><p>Access restricted in your region.</p></body></html>", {
+            status: 403,
+            headers: { "content-type": "text/html" },
+          })
+        ),
+      }
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("unreachable");
+      expect(result.detail).toContain("HTTP 403");
+      expect(result.detail).toContain("Access restricted in your region.");
+    }
   });
 
   it("reporta la causa del fallo de red en vez de un unreachable mudo", async () => {

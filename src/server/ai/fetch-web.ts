@@ -156,8 +156,13 @@ export async function fetchWebPage(
         return { ok: false, code: "not_found" };
       }
       if (!response.ok) {
+        const snippet = await readErrorSnippet(response).catch(() => "");
         trace(`→ ${response.status} · ${elapsed}`);
-        return { ok: false, code: "unreachable", detail: `HTTP ${response.status}` };
+        return {
+          ok: false,
+          code: "unreachable",
+          detail: `HTTP ${response.status}${snippet ? ` — ${snippet}` : ""}`,
+        };
       }
       const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (!contentType.startsWith("text/html") && !contentType.startsWith("application/xhtml+xml")) {
@@ -253,6 +258,32 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<Bu
     chunks.push(value);
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total);
+}
+
+/** Lee un fragmento del cuerpo de un error para que el log diga el motivo. */
+async function readErrorSnippet(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < 2048) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+    await reader.cancel().catch(() => undefined);
+  } catch {
+    return "";
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+    .toString("utf8")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
 }
 
 function decodeHtml(bytes: Buffer, contentType: string | null): string {
