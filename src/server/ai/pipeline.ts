@@ -10,6 +10,7 @@ import { extractAllowedUrls, consultarWeb, FALLO_MOTIVO } from "@/server/ai/fetc
 import { AVISO_CONSULTA_FALLIDA, avisarConsultaFallida } from "@/server/ai/aviso-consulta";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
+import { sendTypingIndicator } from "@/server/inbox/typing";
 import { windowMsFor } from "@/server/channels/capabilities";
 import { SendError, sendText } from "@/server/inbox/send";
 import {
@@ -297,6 +298,16 @@ export async function runAgentTurn(
     { role: "system", content: TURN_FORMAT_REMINDER },
   ];
 
+  // El chat del cliente ve «escribiendo…» mientras el modelo piensa. Va aquí,
+  // después de todos los guards: si el turno va a terminar en handoff no hay
+  // nada que pintar, y un indicador colgado sin respuesta se lee como mudo.
+  // Best-effort: un fallo de Meta no cambia el turno.
+  await sendTypingIndicator({
+    organizationId,
+    conversation,
+    inboundWaMessageId: lastInbound.waMessageId,
+  });
+
   const result = await chatJson(agentActionSchema(agenda), messages, {
     organizationId,
   });
@@ -325,6 +336,13 @@ export async function runAgentTurn(
         agenda,
       });
     } else {
+      // Fetch + segundo turno pueden pasar de los ~25 s que dura el indicador
+      // (sobre todo con Decodo): se refresca antes de esa espera larga.
+      await sendTypingIndicator({
+        organizationId,
+        conversation,
+        inboundWaMessageId: lastInbound.waMessageId,
+      });
       const page = await consultarWeb(action.url, webUrls);
       if (!page.ok) {
         console.warn(
