@@ -41,7 +41,7 @@ const AgentAction = z.discriminatedUnion('action', [
   40.000 caracteres. La descarga la hace una de dos implementaciones, la que
   elija `BUSQUEDA_WEB`: `directo` (por defecto) es la de arriba; `decodo` pasa
   por la Web Data API de Decodo (`POST https://data.decodo.com/v1/scrape` con
-  `DECODO_API_KEY`, presupuesto de 30 s) y sirve cuando el sitio bloquea al CRM.
+  `DECODO_API_KEY`, presupuesto de 60 s) y sirve cuando el sitio bloquea al CRM.
   Con `decodo` la allowlist, el límite de 4 MiB y los códigos de fallo son
   los mismos: solo cambia quién hace la conexión. Un valor desconocido de
   `BUSQUEDA_WEB`, o `decodo` sin la clave, vuelve a la implementación directa y

@@ -412,8 +412,8 @@ describe("modo de búsqueda web (directo o Decodo)", () => {
     });
   });
 
-  it("espera 30 s por Decodo y corta con timeout", async () => {
-    expect(DECODO_TIMEOUT_MS).toBe(30_000);
+  it("espera 60 s por Decodo y corta con timeout", async () => {
+    expect(DECODO_TIMEOUT_MS).toBe(60_000);
     vi.useFakeTimers();
     try {
       const lenta = ((_input: unknown, init?: RequestInit) =>
