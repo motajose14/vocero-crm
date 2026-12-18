@@ -36,9 +36,16 @@ const AgentAction = z.discriminatedUnion('action', [
   incluye al menos una URL pública; `url` debe coincidir exactamente con una
   de ellas. Las URLs salen de `kb_entry` (pregunta, respuesta o contenido) o
   de las instrucciones del perfil: el mensaje del cliente no amplía esa lista.
-  La página se consulta bajo demanda con un segundo `chatJson` (máximo 512 KiB,
+  La página se consulta bajo demanda con un segundo `chatJson` (máximo 4 MiB,
   10 s, HTML, sin redirecciones fuera de la lista) y su texto se limita a
-  40.000 caracteres. Si no se puede consultar —red caída, `403`, página caída o
+  40.000 caracteres. La descarga la hace una de dos implementaciones, la que
+  elija `BUSQUEDA_WEB`: `directo` (por defecto) es la de arriba; `decodo` pasa
+  por la Web Data API de Decodo (`POST https://data.decodo.com/v1/scrape` con
+  `DECODO_API_KEY`, presupuesto de 30 s) y sirve cuando el sitio bloquea al CRM.
+  Con `decodo` la allowlist, el límite de 4 MiB y los códigos de fallo son
+  los mismos: solo cambia quién hace la conexión. Un valor desconocido de
+  `BUSQUEDA_WEB`, o `decodo` sin la clave, vuelve a la implementación directa y
+  lo avisa en el log. Si no se puede consultar —red caída, `403`, página caída o
   URL fuera de la lista—, el modelo avisa al cliente con ese motivo, sin inventar
   datos ni prometer reintentos: **el turno nunca queda sin respuesta**. Si el
   proveedor no llega a redactar el aviso, se envía un texto fijo del sistema

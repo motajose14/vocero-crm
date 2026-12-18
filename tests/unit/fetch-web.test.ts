@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkUrlSafety,
+  DECODO_ENDPOINT,
+  DECODO_TIMEOUT_MS,
   extractAllowedUrls,
   fetchWebPage,
   htmlToText,
@@ -8,6 +10,8 @@ import {
   isPrivateAddress,
   MAX_WEB_BYTES,
   MAX_WEB_TEXT_CHARS,
+  modoBusquedaWeb,
+  consultarWeb,
   WEB_TIMEOUT_MS,
 } from "@/server/ai/fetch-web";
 import { agentActionSchema } from "@/server/ai/actions";
@@ -253,5 +257,181 @@ describe("límites de descarga (S4, S6)", () => {
 
     expect(resultado).toEqual({ ok: false, code: "timeout" });
     expect(Date.now() - inicio).toBeGreaterThanOrEqual(WEB_TIMEOUT_MS - 500);
+  });
+});
+
+/**
+ * Dos implementaciones de la misma consulta: la directa (el CRM descarga la
+ * página) y la de Decodo (la descarga Decodo y el CRM recibe el HTML). El
+ * entorno elige; por defecto, la directa. Ambas devuelven el mismo resultado y
+ * los mismos códigos de fallo, así que el resto del agente —incluido el aviso
+ * al cliente— no cambia.
+ */
+describe("modo de búsqueda web (directo o Decodo)", () => {
+  const decodo = { BUSQUEDA_WEB: "decodo", DECODO_API_KEY: "clave-secreta" };
+  const html = `<html><head><title>Reglamento</title></head><body><h1>Reglamento</h1><p>50% de descuento en navidad.</p></body></html>`;
+
+  /** fetch falso que responde con el payload dado y anota las llamadas. */
+  function decodoFetch(payload: unknown, status = 200) {
+    const llamadas: { url: string; init?: RequestInit }[] = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      llamadas.push({ url: String(url), init });
+      return new Response(typeof payload === "string" ? payload : JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    return { llamadas, fetchImpl };
+  }
+
+  /** El resultado feliz que devuelve Decodo para una página HTML. */
+  const okDecodo = (contenido = html, contentType = "text/html; charset=UTF-8") => ({
+    results: [{ status_code: 200, headers: { "content-type": contentType }, content: contenido }],
+  });
+
+  it("por defecto usa la búsqueda directa", () => {
+    expect(modoBusquedaWeb({})).toBe("directo");
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "" })).toBe("directo");
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "directo" })).toBe("directo");
+  });
+
+  it("usa Decodo solo si se pide y hay clave; lo demás cae a la directa", () => {
+    expect(modoBusquedaWeb(decodo)).toBe("decodo");
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "DECODO", DECODO_API_KEY: "k" })).toBe("decodo");
+    // Una bandera mal escrita o una clave ausente no pueden tumbar el CRM:
+    // se avisa en el log y se sigue con la búsqueda directa.
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "decodo" })).toBe("directo");
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "decodo", DECODO_API_KEY: "   " })).toBe("directo");
+    expect(modoBusquedaWeb({ BUSQUEDA_WEB: "proxy" })).toBe("directo");
+    expect(trazas.join("\n")).toContain("BUSQUEDA_WEB");
+  });
+
+  it("con BUSQUEDA_WEB=decodo descarga por Decodo con la misma allowlist", async () => {
+    const { llamadas, fetchImpl } = decodoFetch(okDecodo());
+    const result = await consultarWeb("https://aliss.cr/reglamentos", ["https://aliss.cr/reglamentos"], {
+      fetchImpl,
+      test: { resolve: async () => ["93.184.216.34"] },
+      env: decodo,
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.title).toBe("Reglamento");
+      expect(result.text).toContain("50% de descuento en navidad.");
+    }
+    expect(llamadas).toHaveLength(1);
+    expect(llamadas[0]?.url).toBe(DECODO_ENDPOINT);
+    expect(llamadas[0]?.init?.method).toBe("POST");
+    expect((llamadas[0]?.init?.headers as Record<string, string>).Authorization).toBe("Bearer clave-secreta");
+    expect(JSON.parse(String(llamadas[0]?.init?.body))).toEqual({
+      url: "https://aliss.cr/reglamentos",
+      main_content: true,
+    });
+    expect(trazas.join("\n")).toContain("modo decodo");
+    expect(trazas.join("\n")).toContain("decodo ok");
+  });
+
+  it("con la búsqueda directa no toca Decodo", async () => {
+    const llamadas: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      llamadas.push(String(url));
+      return new Response(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await consultarWeb("https://aliss.cr/reglamentos", ["https://aliss.cr/reglamentos"], {
+      fetchImpl,
+      test: { resolve: async () => ["93.184.216.34"] },
+      env: { BUSQUEDA_WEB: "directo" },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(llamadas).toEqual(["https://aliss.cr/reglamentos"]);
+    expect(trazas.join("\n")).toContain("modo directo");
+  });
+
+  it("no gasta cuota en Decodo con una URL fuera de la lista", async () => {
+    const { llamadas, fetchImpl } = decodoFetch(okDecodo());
+    const result = await consultarWeb("https://aliss.cr/otra", ["https://aliss.cr/reglamentos"], {
+      fetchImpl,
+      test: { resolve: async () => ["93.184.216.34"] },
+      env: decodo,
+    });
+
+    expect(result).toEqual({ ok: false, code: "not_allowed" });
+    expect(llamadas).toHaveLength(0);
+  });
+
+  it("mapea los fallos de Decodo a los mismos códigos de siempre", async () => {
+    const opciones = (fetchImpl: typeof fetch) => ({
+      fetchImpl,
+      test: { resolve: async () => ["93.184.216.34"] },
+      env: decodo,
+    });
+    const url = "https://aliss.cr/reglamentos";
+    const allowlist = [url];
+
+    // La API rechaza la clave: el detalle dice qué revisar (solo el log).
+    const sinClave = decodoFetch("{} status", 401);
+    const rechazada = await consultarWeb(url, allowlist, opciones(sinClave.fetchImpl));
+    expect(rechazada.ok).toBe(false);
+    if (!rechazada.ok) {
+      expect(rechazada.code).toBe("unreachable");
+      expect(rechazada.detail).toContain("401");
+    }
+
+    // La página está caída o no existe: mismo código que el camino directo.
+    const noExiste = decodoFetch({ results: [{ status_code: 404, content: "" }] });
+    expect(await consultarWeb(url, allowlist, opciones(noExiste.fetchImpl))).toEqual({
+      ok: false,
+      code: "not_found",
+    });
+
+    const caida = decodoFetch({ results: [{ status_code: 503, content: "" }] });
+    const resultadoCaido = await consultarWeb(url, allowlist, opciones(caida.fetchImpl));
+    expect(resultadoCaido.ok).toBe(false);
+    if (!resultadoCaido.ok) {
+      expect(resultadoCaido.code).toBe("unreachable");
+      expect(resultadoCaido.detail).toContain("503");
+    }
+
+    // La página no es HTML: no se la damos al modelo.
+    const json = decodoFetch(okDecodo("{}", "application/json"));
+    expect(await consultarWeb(url, allowlist, opciones(json.fetchImpl))).toEqual({
+      ok: false,
+      code: "not_html",
+    });
+
+    // Cuerpo mayor que el límite de siempre.
+    const gigante = decodoFetch(okDecodo("x".repeat(MAX_WEB_BYTES + 1)));
+    expect(await consultarWeb(url, allowlist, opciones(gigante.fetchImpl))).toEqual({
+      ok: false,
+      code: "too_large",
+    });
+  });
+
+  it("espera 30 s por Decodo y corta con timeout", async () => {
+    expect(DECODO_TIMEOUT_MS).toBe(30_000);
+    vi.useFakeTimers();
+    try {
+      const lenta = ((_input: unknown, init?: RequestInit) =>
+        new Promise<Response>((_res, rechazar) => {
+          init?.signal?.addEventListener("abort", () => {
+            rechazar(Object.assign(new Error("abortado"), { name: "AbortError" }));
+          });
+        })) as unknown as typeof fetch;
+
+      const promesa = consultarWeb("https://aliss.cr/reglamentos", ["https://aliss.cr/reglamentos"], {
+        fetchImpl: lenta,
+        test: { resolve: async () => ["93.184.216.34"] },
+        env: decodo,
+      });
+      await vi.advanceTimersByTimeAsync(DECODO_TIMEOUT_MS + 100);
+      expect(await promesa).toEqual({ ok: false, code: "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

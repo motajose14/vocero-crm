@@ -1,5 +1,6 @@
 import dns from "node:dns/promises";
 import net from "node:net";
+import { getEnv } from "@/lib/env";
 
 /**
  * Consulta on-demand de páginas públicas autorizadas por la configuración.
@@ -12,6 +13,10 @@ import net from "node:net";
 export const MAX_WEB_BYTES = 4096 * 1024;
 export const MAX_WEB_TEXT_CHARS = 40_000;
 export const WEB_TIMEOUT_MS = 10_000;
+/** Web Data API de Decodo. Solo se usa con BUSQUEDA_WEB=decodo y su clave. */
+export const DECODO_ENDPOINT = "https://data.decodo.com/v1/scrape";
+/** Decodo agrega una ida y vuelta a un tercero (y a veces renderiza JS): más margen. */
+export const DECODO_TIMEOUT_MS = 60_000;
 const MAX_REDIRECTS = 3;
 const URL_PATTERN = /https?:\/\/[^\s<>"'`)\]}]+/gi;
 
@@ -199,6 +204,175 @@ export async function fetchWebPage(
     }
   }
   return { ok: false, code: "bad_url" };
+}
+
+export type ModoBusquedaWeb = "directo" | "decodo";
+
+/**
+ * Qué implementación consulta la página. Por defecto la directa (la de
+ * siempre); Decodo solo si se pide y hay clave. Un valor mal escrito cae a la
+ * directa con aviso en el log: una bandera mal escrita no puede tumbar el CRM.
+ */
+export function modoBusquedaWeb(env: {
+  BUSQUEDA_WEB?: string;
+  DECODO_API_KEY?: string;
+}): ModoBusquedaWeb {
+  const pedido = (env.BUSQUEDA_WEB ?? "").trim().toLowerCase();
+  if (!pedido || pedido === "directo") return "directo";
+  if (pedido !== "decodo") {
+    trace(
+      `BUSQUEDA_WEB="${env.BUSQUEDA_WEB}" no reconocido (vale directo o decodo) · usando la búsqueda directa`
+    );
+    return "directo";
+  }
+  if (!env.DECODO_API_KEY?.trim()) {
+    trace("BUSQUEDA_WEB=decodo sin DECODO_API_KEY · usando la búsqueda directa");
+    return "directo";
+  }
+  return "decodo";
+}
+
+/**
+ * Consulta una URL autorizada con la implementación que eligió el entorno.
+ * Ambos caminos devuelven el mismo resultado y los mismos códigos de fallo,
+ * así que el resto del agente —incluido el aviso al cliente— no cambia.
+ */
+export async function consultarWeb(
+  url: string,
+  allowedUrls: string[],
+  options: {
+    fetchImpl?: typeof fetch;
+    test?: { resolve?: (host: string) => Promise<string[]> };
+    env?: { BUSQUEDA_WEB?: string; DECODO_API_KEY?: string };
+  } = {}
+): Promise<PageResult> {
+  const config = options.env ?? getEnv();
+  const modo = modoBusquedaWeb(config);
+  trace(`modo ${modo} · ${url}`);
+  if (modo === "decodo") {
+    return fetchWebPageDecodo(url, allowedUrls, {
+      fetchImpl: options.fetchImpl,
+      test: options.test,
+      apiKey: config.DECODO_API_KEY,
+    });
+  }
+  return fetchWebPage(url, allowedUrls, { fetchImpl: options.fetchImpl, test: options.test });
+}
+
+type DecodoResultado = {
+  content?: unknown;
+  status_code?: unknown;
+  headers?: unknown;
+};
+
+/**
+ * Descarga la página con Decodo (Web Data API) y aplica las mismas garantías
+ * que el camino directo: URL exactamente de la lista, HTML acotado y texto
+ * limitado. La conexión la hace Decodo desde su propia red, así que el SSRF
+ * contra el CRM no existe aquí; igual validamos la URL antes de gastar cuota
+ * y para no mandar hosts internos a un tercero.
+ */
+export async function fetchWebPageDecodo(
+  requestedUrl: string,
+  allowedUrls: string[],
+  options: {
+    fetchImpl?: typeof fetch;
+    test?: { resolve?: (host: string) => Promise<string[]> };
+    apiKey?: string;
+  } = {}
+): Promise<PageResult> {
+  const apiKey = options.apiKey?.trim();
+  if (!apiKey) return { ok: false, code: "unreachable", detail: "falta DECODO_API_KEY" };
+  const current = safeUrl(requestedUrl);
+  if (!current || !isAllowedUrl(requestedUrl, allowedUrls)) {
+    trace(`decodo · fuera de la lista: ${requestedUrl}`);
+    return { ok: false, code: "not_allowed" };
+  }
+  const safety = await checkUrlSafety(current.toString(), options.test);
+  if (safety) return { ok: false, code: safety };
+
+  const doFetch = options.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DECODO_TIMEOUT_MS);
+  const attemptAt = Date.now();
+  trace(`POST ${DECODO_ENDPOINT} → ${current}`);
+  try {
+    const response = await doFetch(DECODO_ENDPOINT, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ url: current.toString(), main_content: true }),
+    });
+    const elapsed = `${Date.now() - attemptAt} ms`;
+    if (!response.ok) {
+      const snippet = await readErrorSnippet(response).catch(() => "");
+      const hint = response.status === 401 ? " · revisa DECODO_API_KEY" : "";
+      trace(`decodo → HTTP ${response.status}${hint} · ${elapsed}`);
+      return {
+        ok: false,
+        code: "unreachable",
+        detail: `Decodo HTTP ${response.status}${snippet ? ` — ${snippet}` : ""}${hint}`,
+      };
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      trace(`decodo → respuesta sin JSON · ${elapsed}`);
+      return { ok: false, code: "unreachable", detail: "Decodo devolvió una respuesta ilegible" };
+    }
+    const resultados = (payload as { results?: unknown }).results;
+    const primero = (Array.isArray(resultados) ? resultados[0] : undefined) as
+      | DecodoResultado
+      | undefined;
+    if (!primero) {
+      trace(`decodo → sin resultados · ${elapsed}`);
+      return { ok: false, code: "unreachable", detail: "Decodo no devolvió resultados" };
+    }
+    const estado = typeof primero.status_code === "number" ? primero.status_code : 0;
+    if (estado === 404) {
+      trace(`decodo → la página respondió 404 · ${elapsed}`);
+      return { ok: false, code: "not_found" };
+    }
+    if (estado >= 400) {
+      trace(`decodo → la página respondió ${estado} · ${elapsed}`);
+      return { ok: false, code: "unreachable", detail: `La página respondió HTTP ${estado}` };
+    }
+    const headers = (primero.headers ?? {}) as Record<string, unknown>;
+    const contentType = String(headers["content-type"] ?? headers["Content-Type"] ?? "").toLowerCase();
+    if (contentType && !contentType.startsWith("text/html") && !contentType.startsWith("application/xhtml+xml")) {
+      trace(`decodo → ${contentType} · ${elapsed}`);
+      return { ok: false, code: "not_html" };
+    }
+    const contenido = typeof primero.content === "string" ? primero.content : "";
+    if (!contenido) {
+      trace(`decodo → página vacía · ${elapsed}`);
+      return { ok: false, code: "unreachable", detail: "Decodo devolvió la página vacía" };
+    }
+    if (Buffer.byteLength(contenido, "utf8") > MAX_WEB_BYTES) {
+      trace(`decodo → cuerpo mayor que ${MAX_WEB_BYTES} B · ${elapsed}`);
+      return { ok: false, code: "too_large" };
+    }
+    const page = htmlToText(contenido);
+    trace(
+      `decodo ok · ${page.title ? `"${page.title}" · ` : ""}${page.text.length} caracteres · ${Date.now() - startedAt} ms`
+    );
+    return { ok: true, url: current.toString(), ...page };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      trace(`decodo → sin respuesta en ${DECODO_TIMEOUT_MS} ms (timeout)`);
+      return { ok: false, code: "timeout" };
+    }
+    trace(`decodo → ${describeError(error)} · ${Date.now() - attemptAt} ms`);
+    return { ok: false, code: "unreachable", detail: describeError(error) };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Causa real de un fallo de red, para que el log no diga solo `unreachable`. */

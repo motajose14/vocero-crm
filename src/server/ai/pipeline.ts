@@ -6,7 +6,7 @@ import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-
 import { getEnv } from "@/lib/env";
 import { chatJson, type ChatMessage } from "@/lib/ai";
 import { isAiConfiguredFor } from "@/lib/ai/provider";
-import { extractAllowedUrls, fetchWebPage, FALLO_MOTIVO } from "@/server/ai/fetch-web";
+import { extractAllowedUrls, consultarWeb, FALLO_MOTIVO } from "@/server/ai/fetch-web";
 import { AVISO_CONSULTA_FALLIDA, avisarConsultaFallida } from "@/server/ai/aviso-consulta";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
@@ -325,7 +325,7 @@ export async function runAgentTurn(
         agenda,
       });
     } else {
-      const page = await fetchWebPage(action.url, webUrls);
+      const page = await consultarWeb(action.url, webUrls);
       if (!page.ok) {
         console.warn(
           `[agente] consulta web no disponible (${page.code}${page.detail ? `: ${page.detail}` : ""}) — ${action.url}`

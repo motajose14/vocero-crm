@@ -26,6 +26,13 @@ export const envSchema = z.object({
   OPENROUTER_BASE_URL: z.string().url().default("https://openrouter.ai/api"),
   OPENROUTER_MODEL: z.string().optional(),
   OPENROUTER_JUDGE_MODEL: z.string().optional(),
+  // Búsqueda web bajo demanda del agente: `directo` (por defecto) descarga la
+  // página el propio CRM; `decodo` la descarga Decodo (https://data.decodo.com)
+  // y sirve cuando el sitio bloquea al CRM (403 por IP o por bot). `decodo`
+  // exige DECODO_API_KEY; sin ella —o con un valor mal escrito— se usa la
+  // directa: una bandera mal escrita no puede tumbar el CRM.
+  BUSQUEDA_WEB: z.string().optional(),
+  DECODO_API_KEY: z.string().optional(),
   // 014/017: canales encendidos, separados por coma. WhatsApp siempre esta on.
   // Ej.: CHANNELS=whatsapp,instagram,messenger. Sin ella, la instancia es solo
   // WhatsApp y las superficies de los demas canales responden 404.
