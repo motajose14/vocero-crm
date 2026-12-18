@@ -9,7 +9,7 @@ import net from "node:net";
  * participa en esa lista, y cada salto de redirección vuelve a validarla.
  */
 
-export const MAX_WEB_BYTES = 512 * 1024;
+export const MAX_WEB_BYTES = 4096 * 1024;
 export const MAX_WEB_TEXT_CHARS = 40_000;
 export const WEB_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 3;
